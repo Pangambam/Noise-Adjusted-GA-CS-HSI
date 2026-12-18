@@ -1,0 +1,29 @@
+# Hyperspectral data cubes & intermediate artifacts (exceed GitHub 100 MB limit)
+*.mat
+*.npy
+*.npz
+!data/README.md
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# MATLAB
+*.asv
+*.m~
+*.mex*
+slprj/
+
+# Outputs & logs
+*.log
+results*.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
