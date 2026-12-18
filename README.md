@@ -1,7 +1,5 @@
 # Noise-Adjusted GA-CS for Hyperspectral Band Selection
 
-Official MATLAB and Python implementation accompanying the *Remote Sensing Letters* manuscript:
-
 > **Noise-Adjusted Compressive Sensing and Genetic Algorithm Optimization for Hyperspectral Band Selection**  
 > Shubham Maurya, Anubha Prajapati, Pangambam Sendash Singh, Sounak Sadhukhan, Subbiah Karthikeyan, and Pramod Kumar Soni
 
