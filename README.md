@@ -82,7 +82,7 @@ If you use this code in your research, please cite:
 @article{maurya2026noiseadjusted,
   title   = {Noise-Adjusted Compressive Sensing and Genetic Algorithm Optimization for Hyperspectral Band Selection},
   author  = {Maurya, Shubham and Prajapati, Anubha and Singh, Pangambam Sendash and Sadhukhan, Sounak and Karthikeyan, Subbiah and Soni, Pramod Kumar},
-  journal = {Remote Sensing Letters},
+  journal = {---},
   year    = {2026}
 }
 ```
