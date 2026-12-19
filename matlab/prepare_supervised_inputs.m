@@ -14,6 +14,8 @@ function [Psi, X_val] = prepare_supervised_inputs( ...
     switch lower(scaling)
         case 'noise_adjusted'
             [Xs_scaled, ~, ~] = noise_adjust_fit_transform(X_train);
+        case 'centered'
+            Xs_scaled = bsxfun(@minus, X_train, mean(X_train, 1));
         case 'zscore'
             mu = mean(X_train, 1);
             sd = std(X_train, 1, 1);

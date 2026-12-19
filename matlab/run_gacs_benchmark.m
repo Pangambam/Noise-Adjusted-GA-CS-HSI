@@ -36,12 +36,12 @@ function results = run_gacs_benchmark(data_dir, band_counts, n_splits)
     if is_synthetic
         fprintf('No dataset .mat files found in %s.\n', data_dir);
         fprintf('Running built-in synthetic HSI benchmark (60 bands, 5 classes, simulated noisy bands)...\n\n');
-        [X_all, X_lbl, y_lbl] = make_synthetic_hsi(42);
-        datasets = {'Synthetic HSI', X_all, X_lbl, y_lbl, 0.20};
+        [X_all, X_lbl, y_lbl, mask_idx] = make_synthetic_hsi(42);
+        datasets = {'Synthetic HSI', X_all, X_lbl, y_lbl, mask_idx, 0.20};
         band_counts = [6, 10];
         n_splits = 1;
     else
-        datasets = cell(size(available, 1), 5);
+        datasets = cell(size(available, 1), 6);
         for k = 1:size(available, 1)
             S = load(available{k, 2});
             hsi = double(S.HSI);
@@ -49,12 +49,12 @@ function results = run_gacs_benchmark(data_dir, band_counts, n_splits)
             [~, ~, B] = size(hsi);
             X_all = reshape(hsi, [], B);
             y_all = reshape(gt, [], 1);
-            mask = (y_all ~= 0);
-            datasets(k, :) = {available{k, 1}, X_all, X_all(mask, :), y_all(mask), available{k, 3}};
+            mask_idx = find(y_all ~= 0);
+            datasets(k, :) = {available{k, 1}, X_all, X_all(mask_idx, :), y_all(mask_idx), mask_idx, available{k, 3}};
         end
     end
 
-    methods = {'GA-CS-U', 'GA-CS-S', 'OPBS', 'ISSC', 'E-FDPC', 'MVPCA', 'Random'};
+    methods = {'GA-CS-U', 'GA-CS-S', 'OPBS-Raw', 'OPBS-NA', 'ISSC', 'E-FDPC', 'MVPCA', 'Grid', 'RandSearch', 'Random'};
     results = struct();
 
     for d = 1:size(datasets, 1)
@@ -62,7 +62,8 @@ function results = run_gacs_benchmark(data_dir, band_counts, n_splits)
         X_all = datasets{d, 2};
         X = datasets{d, 3};
         y = datasets{d, 4};
-        tr_frac = datasets{d, 5};
+        mask_idx = datasets{d, 5};
+        tr_frac = datasets{d, 6};
         n_bands = size(X_all, 2);
 
         fprintf('=== %s (B=%d, labeled=%d, train_frac=%.2f, splits=%d) ===\n', ...
@@ -71,7 +72,7 @@ function results = run_gacs_benchmark(data_dir, band_counts, n_splits)
         field_name = matlab.lang.makeValidName(ds_name);
         results.(field_name) = struct('B', n_bands, 'train_frac', tr_frac);
 
-        % Precompute disjoint stratified splits and K-SVD inputs (zero test leakage)
+        % Precompute disjoint within-scene splits and independent unseen reconstruction targets
         split_data = cell(n_splits, 1);
         all_svm_oa = zeros(n_splits, 1);
         all_rf_oa = zeros(n_splits, 1);
@@ -81,11 +82,23 @@ function results = run_gacs_benchmark(data_dir, band_counts, n_splits)
             [tr_idx, te_idx] = stratified_split(y, tr_frac, seed);
             X_tr = X(tr_idx, :); y_tr = y(tr_idx);
             X_te = X(te_idx, :); y_te = y(te_idx);
+            tr_global = mask_idx(tr_idx);
 
-            [Xu_raw, Xu_na, Psi_u, X_u_val] = prepare_unsupervised_inputs( ...
+            tu0 = tic;
+            [Xu_raw, Xu_na, Psi_u, X_u_val, design_idx, mu_u, scale_u] = prepare_unsupervised_inputs( ...
                 X_all, 2500, 64, 45, 'noise_adjusted', seed);
+            t_prep_u = toc(tu0);
+
+            ts0 = tic;
             [Psi_s, X_s_val] = prepare_supervised_inputs( ...
                 X_tr, y_tr, 64, 15, 30, 3, 'noise_adjusted', seed);
+            t_prep_s = toc(ts0);
+
+            excluded = union(design_idx(:), tr_global(:));
+            pool = setdiff((1:size(X_all, 1))', excluded);
+            rng(10000 + seed, 'twister');
+            pick_indep = pool(randperm(numel(pool), min(1000, numel(pool))));
+            T_indep = bsxfun(@rdivide, bsxfun(@minus, X_all(pick_indep, :), mu_u), scale_u)';
 
             m_all = evaluate_downstream(X_tr, y_tr, X_te, y_te, 1:n_bands, seed);
             all_svm_oa(sp) = m_all.svm_oa;
@@ -93,7 +106,8 @@ function results = run_gacs_benchmark(data_dir, band_counts, n_splits)
 
             sp_entry = struct('seed', seed, 'X_tr', X_tr, 'y_tr', y_tr, ...
                 'X_te', X_te, 'y_te', y_te, 'Xu_raw', Xu_raw, 'Xu_na', Xu_na, ...
-                'Psi_u', Psi_u, 'X_u_val', X_u_val, 'Psi_s', Psi_s, 'X_s_val', X_s_val);
+                'Psi_u', Psi_u, 'X_u_val', X_u_val, 'Psi_s', Psi_s, 'X_s_val', X_s_val, ...
+                'T_indep', T_indep, 't_prep_u', t_prep_u, 't_prep_s', t_prep_s);
             split_data{sp} = sp_entry;
         end
 
@@ -106,26 +120,31 @@ function results = run_gacs_benchmark(data_dir, band_counts, n_splits)
 
             svm_oa_mat = zeros(n_splits, numel(methods));
             rf_oa_mat = zeros(n_splits, numel(methods));
-            rmse_mat = zeros(n_splits, numel(methods));
-            time_mat = zeros(n_splits, numel(methods));
+            search_rmse_mat = zeros(n_splits, numel(methods));
+            indep_rmse_mat = zeros(n_splits, numel(methods));
+            total_time_mat = zeros(n_splits, numel(methods));
 
             for sp = 1:n_splits
                 s = split_data{sp};
                 rng(s.seed, 'twister');
 
                 sel_cell = cell(1, numel(methods));
-                t0 = tic; sel_cell{1} = gacs_band_select(s.Psi_u, s.X_u_val, p, L_ev, 'omp', 40, 55, 4, 0.25, s.seed); time_mat(sp, 1) = toc(t0);
-                t0 = tic; sel_cell{2} = gacs_band_select(s.Psi_s, s.X_s_val, p, L_ev, 'omp', 40, 55, 4, 0.25, s.seed); time_mat(sp, 2) = toc(t0);
-                t0 = tic; sel_cell{3} = opbs_select(s.Xu_na, p); time_mat(sp, 3) = toc(t0);
-                t0 = tic; sel_cell{4} = issc_select(s.Xu_na, p, 10.0, s.seed); time_mat(sp, 4) = toc(t0);
-                t0 = tic; sel_cell{5} = efdpc_select(s.Xu_raw, p); time_mat(sp, 5) = toc(t0);
-                t0 = tic; sel_cell{6} = mvpca_select(s.Xu_raw, p); time_mat(sp, 6) = toc(t0);
+                t0 = tic; [sel_cell{1}, ~, ~, n_eval_u] = gacs_band_select(s.Psi_u, s.X_u_val, p, L_ev, 'omp', 40, 55, 4, 0.25, s.seed); total_time_mat(sp, 1) = toc(t0) + s.t_prep_u;
+                t0 = tic; sel_cell{2} = gacs_band_select(s.Psi_s, s.X_s_val, p, L_ev, 'omp', 40, 55, 4, 0.25, s.seed); total_time_mat(sp, 2) = toc(t0) + s.t_prep_s;
+                t0 = tic; sel_cell{3} = opbs_select(s.Xu_raw, p); total_time_mat(sp, 3) = toc(t0);
+                t0 = tic; sel_cell{4} = opbs_select(s.Xu_na, p); total_time_mat(sp, 4) = toc(t0) + s.t_prep_u;
+                t0 = tic; sel_cell{5} = issc_select(s.Xu_raw, p, 10.0, s.seed); total_time_mat(sp, 5) = toc(t0);
+                t0 = tic; sel_cell{6} = efdpc_select(s.Xu_raw, p); total_time_mat(sp, 6) = toc(t0);
+                t0 = tic; sel_cell{7} = mvpca_select(s.Xu_raw, p); total_time_mat(sp, 7) = toc(t0);
+                sel_cell{8} = grid_select(n_bands, p); total_time_mat(sp, 8) = 0.0;
+                t0 = tic; sel_cell{9} = random_search_select(s.Psi_u, s.X_u_val, p, n_eval_u, L_ev, 'omp', s.seed); total_time_mat(sp, 9) = toc(t0) + s.t_prep_u;
                 rng(s.seed, 'twister');
-                sel_cell{7} = sort(randperm(n_bands, p)); time_mat(sp, 7) = 0.0;
+                sel_cell{10} = sort(randperm(n_bands, p)); total_time_mat(sp, 10) = 0.0;
 
                 for mi = 1:numel(methods)
                     sel = sel_cell{mi};
-                    rmse_mat(sp, mi) = evaluate_cs_rmse(s.Psi_u, s.X_u_val, sel, L_ev, 'omp');
+                    search_rmse_mat(sp, mi) = evaluate_cs_rmse(s.Psi_u, s.X_u_val, sel, L_ev, 'omp');
+                    indep_rmse_mat(sp, mi) = evaluate_cs_rmse(s.Psi_u, s.T_indep, sel, L_ev, 'omp');
                     met = evaluate_downstream(s.X_tr, s.y_tr, s.X_te, s.y_te, sel, s.seed);
                     svm_oa_mat(sp, mi) = met.svm_oa;
                     rf_oa_mat(sp, mi) = met.rf_oa;
@@ -134,15 +153,15 @@ function results = run_gacs_benchmark(data_dir, band_counts, n_splits)
 
             fprintf('  p=%2d | ', p);
             for mi = 1:numel(methods)
-                fprintf('%s: OA=%.2f%% (RMSE=%.3f)  ', ...
-                    methods{mi}, mean(svm_oa_mat(:, mi)) * 100, mean(rmse_mat(:, mi)));
+                fprintf('%s: OA=%.2f%% (IndRMSE=%.3f)  ', ...
+                    methods{mi}, mean(svm_oa_mat(:, mi)) * 100, mean(indep_rmse_mat(:, mi)));
             end
             fprintf('\n');
 
             p_key = sprintf('p_%d', p);
             results.(field_name).(p_key) = struct( ...
-                'methods', {methods}, 'svm_oa', svm_oa_mat, ...
-                'rf_oa', rf_oa_mat, 'rmse', rmse_mat, 'time_s', time_mat);
+                'methods', {methods}, 'svm_oa', svm_oa_mat, 'rf_oa', rf_oa_mat, ...
+                'search_rmse', search_rmse_mat, 'indep_rmse', indep_rmse_mat, 'total_time_s', total_time_mat);
         end
         fprintf('\n');
     end
@@ -187,7 +206,7 @@ function metrics = evaluate_downstream(X_tr, y_tr, X_te, y_te, sel, seed)
         'rf_oa',  mean(pred_rf == y_te));
 end
 
-function [X_all, X_lbl, y_lbl] = make_synthetic_hsi(seed)
+function [X_all, X_lbl, y_lbl, mask_idx] = make_synthetic_hsi(seed)
     rng(seed, 'twister');
     H = 60; W = 60; B = 60; N = H * W;
     t = linspace(0.4, 2.4, B);
@@ -215,7 +234,7 @@ function [X_all, X_lbl, y_lbl] = make_synthetic_hsi(seed)
     % Inject 4 noisy water-absorption-like bands so noise adjustment is exercised
     noisy_bands = [1, 25, 42, 60];
     X_all(:, noisy_bands) = 0.35 * randn(N, numel(noisy_bands));
-    mask = (y_all ~= 0);
-    X_lbl = X_all(mask, :);
-    y_lbl = y_all(mask);
+    mask_idx = find(y_all ~= 0);
+    X_lbl = X_all(mask_idx, :);
+    y_lbl = y_all(mask_idx);
 end

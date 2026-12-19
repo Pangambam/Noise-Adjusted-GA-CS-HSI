@@ -1,4 +1,4 @@
-function [selected_idx, best_fit, history] = gacs_band_select( ...
+function [selected_idx, best_fit, history, n_evals] = gacs_band_select( ...
     Psi, X_val, num_bands, sparsity, solver, pop_size, n_gen, elite_k, mut_rate, seed)
 %GACS_BAND_SELECT Elitist fixed-cardinality Genetic Algorithm minimizing CS RMSE.
 %   [selected_idx, best_fit, history] = GACS_BAND_SELECT(Psi, X_val, num_bands, ...)
@@ -103,4 +103,5 @@ function [selected_idx, best_fit, history] = gacs_band_select( ...
     end
 
     selected_idx = sort(find(best_chrom));
+    n_evals = double(cache.Count);
 end

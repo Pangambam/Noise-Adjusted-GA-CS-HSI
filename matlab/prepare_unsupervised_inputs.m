@@ -1,4 +1,4 @@
-function [Xu_raw, Xu_scaled, Psi, X_val] = prepare_unsupervised_inputs( ...
+function [Xu_raw, Xu_scaled, Psi, X_val, idx, mu_na, noise_std] = prepare_unsupervised_inputs( ...
     X_all, n_sample, n_atoms, n_val_clusters, scaling, seed)
 %PREPARE_UNSUPERVISED_INPUTS Build unsupervised K-SVD dictionary and held-out validation pixels.
 
@@ -16,6 +16,8 @@ function [Xu_raw, Xu_scaled, Psi, X_val] = prepare_unsupervised_inputs( ...
     switch lower(scaling)
         case 'noise_adjusted'
             [Xu_scaled, ~, ~] = noise_adjust_fit_transform(Xu_raw);
+        case 'centered'
+            Xu_scaled = bsxfun(@minus, Xu_raw, mean(Xu_raw, 1));
         case 'zscore'
             mu = mean(Xu_raw, 1);
             sd = std(Xu_raw, 1, 1);
@@ -38,4 +40,6 @@ function [Xu_raw, Xu_scaled, Psi, X_val] = prepare_unsupervised_inputs( ...
     d2 = bsxfun(@minus, bsxfun(@plus, sum(X_rest .^ 2, 2), sum(C .^ 2, 2)'), 2 * (X_rest * C'));
     [~, nn_idx] = min(d2, [], 1);
     X_val = X_rest(nn_idx, :)';
+
+    [~, mu_na, noise_std] = noise_adjust_fit_transform(Xu_raw);
 end

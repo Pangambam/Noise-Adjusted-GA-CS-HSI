@@ -177,8 +177,23 @@ def evaluate_cs_rmse(Psi, X_val, selected_idx, sparsity, solver='omp'):
     return float(np.sqrt(np.mean((X_val - Psi @ S) ** 2)))
 
 
+def scale_spectra(X, scaling='noise_adjusted'):
+    """Apply spectral scaling prior to dictionary learning and GA search."""
+    if scaling == 'noise_adjusted':
+        Xs, _, _ = noise_adjust_fit_transform(X)
+        return Xs
+    if scaling == 'centered':
+        return X - X.mean(axis=0, keepdims=True)
+    if scaling == 'zscore':
+        return StandardScaler().fit_transform(X)
+    if scaling == 'global_norm':
+        return X / (np.linalg.norm(X, axis=1).mean() + 1e-12)
+    raise ValueError(f'Unknown scaling mode: {scaling}')
+
+
 def ga_band_select(Psi, X_val, num_bands, sparsity=None, solver='omp',
-                   pop_size=40, n_gen=55, elite_k=4, mut_rate=0.25, seed=42):
+                   pop_size=40, n_gen=55, elite_k=4, mut_rate=0.25, seed=42,
+                   return_eval_count=False):
     """Elitist fixed-cardinality Genetic Algorithm minimizing CS reconstruction RMSE."""
     n_total = Psi.shape[0]
     if sparsity is None:
@@ -242,45 +257,64 @@ def ga_band_select(Psi, X_val, num_bands, sparsity=None, solver='omp',
             idx += 1
         pop = new_pop
 
-    return np.flatnonzero(best_chrom), best_fit, history
+    sel_idx = np.flatnonzero(best_chrom)
+    if return_eval_count:
+        return sel_idx, best_fit, history, len(cache)
+    return sel_idx, best_fit, history
+
+
+def random_search_select(Psi, X_val, num_bands, n_evals, sparsity=None, solver='omp', seed=42):
+    """Evaluate n_evals unique random p-band subsets on the CS objective without evolution."""
+    n_total = Psi.shape[0]
+    if sparsity is None:
+        sparsity = min(6, max(3, num_bands // 3))
+    rng = np.random.RandomState(seed)
+    seen = set()
+    best_fit = np.inf
+    best_sel = None
+    while len(seen) < n_evals:
+        cand = tuple(sorted(rng.choice(n_total, size=num_bands, replace=False).tolist()))
+        if cand in seen:
+            continue
+        seen.add(cand)
+        sel = np.array(cand, dtype=int)
+        val = evaluate_cs_rmse(Psi, X_val, sel, sparsity, solver=solver)
+        if val < best_fit:
+            best_fit = val
+            best_sel = sel
+    return best_sel, best_fit
+
+
+def grid_select(n_bands, p):
+    """Deterministic uniformly spaced spectral bands across [0, n_bands - 1]."""
+    return np.rint(np.linspace(0, n_bands - 1, p)).astype(int)
 
 
 def prepare_unsupervised_inputs(X_all, n_sample=2500, n_atoms=64, n_val_clusters=45,
-                                scaling='noise_adjusted', seed=42):
-    """Build dictionary and held-out representative pixels without labels."""
+                                scaling='noise_adjusted', seed=42, return_meta=False):
+    """Build dictionary and search representatives from unlabeled scene samples."""
     rng = np.random.RandomState(seed)
     idx = rng.choice(X_all.shape[0], size=min(n_sample, X_all.shape[0]), replace=False)
     Xu_raw = X_all[idx]
-    if scaling == 'noise_adjusted':
-        Xu_scaled, _, _ = noise_adjust_fit_transform(Xu_raw)
-    elif scaling == 'zscore':
-        Xu_scaled = StandardScaler().fit_transform(Xu_raw)
-    elif scaling == 'global_norm':
-        Xu_scaled = Xu_raw / (np.linalg.norm(Xu_raw, axis=1).mean() + 1e-12)
-    else:
-        raise ValueError(f'Unknown scaling mode: {scaling}')
+    Xu_scaled = scale_spectra(Xu_raw, scaling=scaling)
 
     n_dict = int(0.6 * len(Xu_scaled))
     Psi = learn_ksvd(Xu_scaled[:n_dict].T, n_atoms=n_atoms, L=6, n_iter=12, seed=seed)
     km = KMeans(n_clusters=n_val_clusters, n_init=5, random_state=seed).fit(Xu_scaled[n_dict:])
     nn = np.argmin(cdist(km.cluster_centers_, Xu_scaled[n_dict:]), axis=1) + n_dict
     X_val = Xu_scaled[nn].T
+    if return_meta:
+        _, mu, scale = noise_adjust_fit_transform(Xu_raw)
+        return Xu_raw, Xu_scaled, Psi, X_val, idx, mu, scale
     return Xu_raw, Xu_scaled, Psi, X_val
 
 
 def prepare_supervised_inputs(X_train, y_train, n_atoms=64, min_per_class=15,
                               max_per_class=30, val_per_class=3,
                               scaling='noise_adjusted', seed=42):
-    """Build class-balanced dictionary and validation targets from labeled training data only."""
+    """Build class-balanced dictionary and search targets from labeled training data only."""
     rng = np.random.RandomState(seed)
-    if scaling == 'noise_adjusted':
-        Xs_scaled, _, _ = noise_adjust_fit_transform(X_train)
-    elif scaling == 'zscore':
-        Xs_scaled = StandardScaler().fit_transform(X_train)
-    elif scaling == 'global_norm':
-        Xs_scaled = X_train / (np.linalg.norm(X_train, axis=1).mean() + 1e-12)
-    else:
-        raise ValueError(f'Unknown scaling mode: {scaling}')
+    Xs_scaled = scale_spectra(X_train, scaling=scaling)
 
     dict_parts, val_parts = [], []
     for c in np.unique(y_train):
@@ -320,10 +354,10 @@ def opbs_select(X_na, p):
     return np.array(sorted(sel))
 
 
-def issc_select(X_na, p, reg=10.0, seed=42):
-    """Improved Sparse Subspace Clustering (ISSC) band selection."""
-    n_bands = X_na.shape[1]
-    Xn = X_na / (np.linalg.norm(X_na, axis=0, keepdims=True) + 1e-12)
+def issc_select(X_in, p, reg=10.0, seed=42):
+    """L2 self-representation Improved Sparse Subspace Clustering (Sun et al., 2015)."""
+    n_bands = X_in.shape[1]
+    Xn = X_in / (np.linalg.norm(X_in, axis=0, keepdims=True) + 1e-12)
     G = Xn.T @ Xn
     P = np.linalg.inv(G + reg * np.eye(n_bands))
     W = -P / np.diag(P)[None, :]
@@ -341,7 +375,7 @@ def issc_select(X_na, p, reg=10.0, seed=42):
 
 
 def efdpc_select(X_raw, p):
-    """Enhanced Fast Density-Peak-Based Clustering (E-FDPC) band selection."""
+    """Enhanced Fast Density-Peak-Based Clustering (Jia et al., 2016) band selection."""
     Xn = MinMaxScaler().fit_transform(X_raw)
     Bn = Xn / (np.linalg.norm(Xn, axis=0, keepdims=True) + 1e-12)
     Dmat = np.sqrt(np.maximum(0.0, 2.0 - 2.0 * (Bn.T @ Bn)))
@@ -356,12 +390,13 @@ def efdpc_select(X_raw, p):
     return np.sort(np.argsort(score)[::-1][:p])
 
 
-def mvpca_select(X_raw, p):
-    """Maximum-Variance Principal Component Analysis (MVPCA) band selection."""
-    Xn = MinMaxScaler().fit_transform(X_raw)
-    Xc = Xn - Xn.mean(axis=0, keepdims=True)
+def mvpca_select(X_raw, p, var_thresh=0.999):
+    """Top-k PC Maximum-Variance PCA (Chang et al., 1999) band prioritization."""
+    Xc = X_raw - X_raw.mean(axis=0, keepdims=True)
     evals, evecs = np.linalg.eigh(np.cov(Xc, rowvar=False))
     idx = np.argsort(evals)[::-1]
-    evals, evecs = np.maximum(evals[idx], 0), evecs[:, idx]
-    scores = (evecs ** 2) @ evals
+    evals, evecs = np.maximum(evals[idx], 0.0), evecs[:, idx]
+    cum = np.cumsum(evals) / (evals.sum() + 1e-12)
+    k = max(1, min(X_raw.shape[1] - 1, int(np.searchsorted(cum, var_thresh)) + 1))
+    scores = (evecs[:, :k] ** 2) @ evals[:k]
     return np.sort(np.argsort(scores)[::-1][:p])
