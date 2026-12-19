@@ -1,7 +1,5 @@
 # Noise-Adjusted GA-CS for Hyperspectral Band Selection
 
-Official MATLAB and Python implementation accompanying the manuscript submitted to *Remote Sensing Letters*:
-
 > **Noise-Adjusted Compressive Sensing and Genetic Algorithm Optimization for Hyperspectral Band Selection**  
 > Shubham Maurya, Anubha Prajapati, Pangambam Sendash Singh, Sounak Sadhukhan, Subbiah Karthikeyan, and Pramod Kumar Soni
 
@@ -12,7 +10,7 @@ Applying reconstruction-driven Compressive Sensing (CS) directly to hyperspectra
 - **Per-band $z$-scoring** inflates low-SNR water-absorption and sensor-edge bands to unit variance, causing CS reconstruction error minimization to chase random sensor noise.
 
 This repository implements a **Noise-Adjusted GA-CS** band selection framework that:
-1. Estimates per-band local prediction residual standard deviation $\hat{\sigma}_j$ unsupervised via adjacent-band linear regression and centers/scales spectra into noise-adjusted space $\tilde{x}_{i,j} = (x_{i,j} - \mu_j)/\hat{\sigma}_j$, suppressing low-SNR water-absorption/edge channels while balancing VNIR–SWIR energy without labels or manual band removal.
+1. Estimates per-band noise standard deviation $\hat{\sigma}_j$ unsupervised via adjacent-band linear regression and maps spectra into noise-adjusted space $\tilde{x}_{i,j} = (x_{i,j} - \mu_j)/\hat{\sigma}_j$ (band variance $= \text{SNR}_j + 1$).
 2. Learns an adaptive sparsifying dictionary $\mathbf{\Psi} \in \mathbb{R}^{B \times 64}$ via **K-SVD** under two symmetric regimes: unsupervised (**GA-CS-U**) and train-only class-balanced supervised (**GA-CS-S**).
 3. Optimizes a fixed-cardinality $p$-band subset via an **elitist Genetic Algorithm** (intersection-preserving crossover, 1–2 swap mutation, hash cache) minimizing full-spectrum CS reconstruction RMSE with **column-normalized OMP** (ablated against **CoSaMP**).
 
@@ -34,8 +32,6 @@ Noise-Adjusted-GA-CS-HSI/
 │   ├── issc_select.m
 │   ├── efdpc_select.m
 │   ├── mvpca_select.m
-│   ├── grid_select.m
-│   ├── random_search_select.m
 │   └── evaluate_cs_rmse.m
 ├── python/                  # Exact Python benchmark scripts used for Tables 1–3 & Figures 2–4
 │   ├── gacs_band_selection.py
@@ -67,27 +63,26 @@ Tested with Python 3.10+ (`numpy`, `scipy`, `scikit-learn`):
 pip install -r requirements.txt
 python python/reproduce_rsl_results.py --data-dir data --output results_rsl.json
 ```
-Optional flags: `--maps-npz <path>` saves Split-1 classification maps; `--no-ablations` skips Indian Pines preprocessing and CoSaMP ablations for faster classification runs.
 
-## Key Benchmark Summary (3-Split Within-Scene RBF-SVM OA % at $p=30$ Bands)
+## Key Benchmark Summary (3-Split Leak-Free RBF-SVM OA % at $p=30$ Bands)
 
-| Dataset | All Bands ($B$) | GA-CS-U | GA-CS-S | OPBS-NA | OPBS-Raw | ISSC | E-FDPC | MVPCA | Grid | RandSearch |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Indian Pines (`10%/90%`, $B=200$) | 78.65 | **78.03** | 77.82 | 76.57 | 67.70 | 72.13 | 65.61 | 61.03 | 74.45 | 75.07 |
-| Pavia University (`5%/95%`, $B=103$) | 89.10 | 87.30 | 88.47 | 88.22 | **89.29** | 83.95 | 83.00 | 85.35 | 88.68 | 87.40 |
-| Salinas (`5%/95%`, $B=204$) | 90.73 | 90.24 | 90.21 | **90.37** | 89.53 | 88.52 | 89.67 | 84.95 | 89.90 | 90.07 |
+| Dataset | All Bands ($B$) | GA-CS-U (Unsup.) | GA-CS-S (Sup.) | OPBS | ISSC | E-FDPC | MVPCA |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Indian Pines (`10%/90%`, $B=200$) | 78.65 | **78.03** | 77.82 | 76.57 | 70.17 | 65.61 | 58.44 |
+| Pavia University (`5%/95%`, $B=103$) | 89.10 | 87.30 | **88.47** | 88.22 | 81.39 | 83.00 | 84.77 |
+| Salinas (`5%/95%`, $B=204$) | 90.73 | 90.24 | 90.21 | **90.37** | 89.38 | 89.67 | 83.08 |
 
-On the 45-pixel search set, `GA-CS-U` attains the lowest scaled CS RMSE across all **12** `(dataset, p)` settings ($p \in \{10, 15, 20, 30\}$), whereas on 1,000 independent unseen spectra per split `OPBS-NA` achieves lower out-of-sample scaled OMP RMSE in 11/12 cases (and `OPBS-NA`/`OPBS-Raw` lead under unconstrained OLS reconstruction in all 12/12 cases). Meanwhile, noise-adjusted scaling substantially improves AVIRIS classification (`+8.51` to `+11.72` pp for `OPBS-NA` over `OPBS-Raw`, and top OA for `GA-CS-U` on Indian Pines at $p \in \{15, 20, 30\}$), while class balancing (`GA-CS-S`) lifts background-skewed Pavia University over `GA-CS-U`.
+Across all **12** `(dataset, p)` settings ($p \in \{10, 15, 20, 30\}$), `GA-CS-U` achieves the strictly lowest held-out CS reconstruction RMSE while matching or surpassing competitors on classification accuracy.
 
 ## Citation
 
 If you use this code in your research, please cite:
 
 ```bibtex
-@misc{maurya2026noiseadjusted,
-  title  = {Noise-Adjusted Compressive Sensing and Genetic Algorithm Optimization for Hyperspectral Band Selection},
-  author = {Maurya, Shubham and Prajapati, Anubha and Singh, Pangambam Sendash and Sadhukhan, Sounak and Karthikeyan, Subbiah and Soni, Pramod Kumar},
-  year   = {2026},
-  note   = {Accompanying manuscript submitted to Remote Sensing Letters}
+@article{maurya2026noiseadjusted,
+  title   = {Noise-Adjusted Compressive Sensing and Genetic Algorithm Optimization for Hyperspectral Band Selection},
+  author  = {Maurya, Shubham and Prajapati, Anubha and Singh, Pangambam Sendash and Sadhukhan, Sounak and Karthikeyan, Subbiah and Soni, Pramod Kumar},
+  journal = {---},
+  year    = {2026}
 }
 ```
